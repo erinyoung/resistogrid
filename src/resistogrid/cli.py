@@ -65,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Download and optimize the latest NCBI gene family key. "
             "If DIR is omitted, saves to package data (src/resistogrid/data). "
-            "If DIR is provided, saves gene_family_key.json to that directory."
+            "If DIR is provided, saves ncbi_hierarchy.csv to that directory."
         ),
     )
 
@@ -96,7 +96,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--key-file",
         type=Path,
         default=None,
-        help="Optional path to a custom gene_family_key.json file instead of package defaults.",
+        help="Optional path to a custom ncbi_hierarchy.csv file instead of package defaults.",
+    )
+    io_group.add_argument(
+        "--amr-col",
+        type=str,
+        default=None,
+        help="Column name containing AMR genotypes/genes in CSV inputs (default: AMR_genotypes).",
     )
 
     # Matrix Value & Hierarchy Options

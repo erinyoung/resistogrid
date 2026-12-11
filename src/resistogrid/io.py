@@ -4,27 +4,25 @@ from typing import List
 import pandas as pd
 
 
-def expand_file_inputs(paths: List[Path]) -> List[Path]:
-    """
-    Expand input paths to collect all valid files.
-    If a path is a directory, recursively collects all .tsv and .txt files within it.
-    """
-    resolved_files: List[Path] = []
-    for path in paths:
-        if path.is_dir():
-            dir_files = [
-                p
-                for p in path.rglob("*")
-                if p.is_file() and p.suffix.lower() in [".tsv", ".txt", ".csv"]
-            ]
-            resolved_files.extend(dir_files)
-        elif path.is_file():
-            resolved_files.append(path)
+def expand_file_inputs(paths: list) -> list:
+    resolved = []
+    for item in paths:
+        if isinstance(item, pd.DataFrame):
+            resolved.append(item)
+            continue
+        p = Path(item)
+        if p.is_dir():
+            resolved.extend(
+                sorted(
+                    f for f in p.rglob("*")
+                    if f.is_file() and f.suffix.lower() in {".tsv", ".txt", ".csv"}
+                )
+            )
+        elif p.is_file():
+            resolved.append(p)
         else:
-            print(f"Warning: Input path '{path}' does not exist.", file=sys.stderr)
-
-    # Return unique, sorted path list
-    return sorted(list(set(resolved_files)))
+            print(f"Warning: Input path '{p}' does not exist.", file=sys.stderr)
+    return resolved
 
 
 def read_tsv_raw(file_path: Path) -> pd.DataFrame:
