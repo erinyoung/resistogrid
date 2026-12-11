@@ -1,8 +1,10 @@
 import ast
+import csv
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Union
+
 import pandas as pd
 
 from resistogrid.key import load_gene_key, resolve_family
@@ -34,28 +36,70 @@ SCHEMA_MAPPINGS: Dict[str, Dict[str, str]] = {
     },
 }
 
+AMR_GENOTYPE_CANDIDATES = ["AMR genotypes", "AMR_genotypes"]
+
+
+def detect_schema(columns: List[str]) -> Dict[str, str]:
+    cols_set = set(columns)
+    if "Gene symbol" in cols_set:
+        return SCHEMA_MAPPINGS["plus"]
+    elif "Element symbol" in cols_set:
+        return SCHEMA_MAPPINGS["legacy"]
+    else:
+        raise ValueError("Unrecognized file header schema.")
+
+
+def _detect_delimiter(file_path: Path) -> str:
+    try:
+        with file_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            sample = "".join(fh.readline() for _ in range(5))
+        if sample:
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=["\t", ",", ";"])
+                return dialect.delimiter
+            except csv.Error:
+                return "\t" if sample.count("\t") >= sample.count(",") else ","
+    except Exception:
+        pass
+    return "," if file_path.suffix.lower() == ".csv" else "\t"
+
+
+def _find_amr_col(df: pd.DataFrame, amr_col: Optional[str] = None) -> Optional[str]:
+    if amr_col:
+        if amr_col in df.columns:
+            return amr_col
+        raise ValueError(
+            f"Specified AMR column '{amr_col}' not found. Available: {list(df.columns)}"
+        )
+    for cand in AMR_GENOTYPE_CANDIDATES:
+        if cand in df.columns:
+            return cand
+    return None
+
 
 def _parse_amr_genotypes_cell(raw_val: object) -> List[tuple[str, str]]:
-    """Parse an AMR_genotypes list-like string into (symbol, status) pairs."""
+    """Parse an AMR genotypes cell (list string or comma-separated GENE=STATUS) into (symbol, status) pairs."""
     if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
         return []
     text = str(raw_val).strip()
     if not text or text.lower() in {"nan", "none", "[]"}:
         return []
 
-    # Normalize doubled CSV quotes like ""aac(6')-Ib-cr5=COMPLETE"" -> "aac(6')-Ib-cr5=COMPLETE"
     cleaned = re.sub(r'""', '"', text)
 
     items: List[str] = []
-    try:
-        parsed = ast.literal_eval(cleaned)
-        if isinstance(parsed, (list, tuple, set)):
-            items = [str(x).strip() for x in parsed if str(x).strip()]
-        elif isinstance(parsed, str) and parsed.strip():
-            items = [parsed.strip()]
-    except Exception:
-        inner = cleaned.strip()[1:-1] if cleaned.startswith("[") and cleaned.endswith("]") else cleaned
-        items = [part.strip().strip("'\"") for part in inner.split(",") if part.strip()]
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        try:
+            parsed = ast.literal_eval(cleaned)
+            if isinstance(parsed, (list, tuple, set)):
+                items = [str(x).strip() for x in parsed if str(x).strip()]
+            elif isinstance(parsed, str) and parsed.strip():
+                items = [parsed.strip()]
+        except Exception:
+            inner = cleaned[1:-1]
+            items = [part.strip().strip("'\"") for part in inner.split(",") if part.strip()]
+    else:
+        items = [part.strip().strip("'\"") for part in cleaned.split(",") if part.strip()]
 
     hits: List[tuple[str, str]] = []
     for entry in items:
@@ -73,29 +117,29 @@ def _parse_amr_genotypes_cell(raw_val: object) -> List[tuple[str, str]]:
     return hits
 
 
-def _expand_merged_csv(
+def _expand_genotype_table(
     df: pd.DataFrame,
+    amr_col_name: str,
     sample_col: Optional[str] = None,
-    amr_col: Optional[str] = None,
 ) -> tuple[pd.DataFrame, Set[str]]:
-    target_amr_col = amr_col if amr_col else "AMR_genotypes"
-    if target_amr_col not in df.columns:
-        raise ValueError(
-            f"AMR genotypes column '{target_amr_col}' not found. Available: {list(df.columns)}"
-        )
-    """Expand a merged_input.csv DataFrame with AMR_genotypes into normalized hit rows."""
-    sample_candidates = [sample_col] if sample_col else [
-        "BioSample Accession",
-        "biosample_acc",
-        "biosample",
-        "Sample",
-        "sample",
-        "Name",
-    ]
+    """Expand a DataFrame containing an AMR genotypes column into normalized hit rows."""
+    sample_candidates = (
+        [sample_col]
+        if sample_col
+        else [
+            "BioSample",
+            "BioSample Accession",
+            "biosample_acc",
+            "biosample",
+            "Sample",
+            "sample",
+            "Name",
+        ]
+    )
     resolved_sample_col = next((c for c in sample_candidates if c and c in df.columns), None)
     if not resolved_sample_col:
         raise ValueError(
-            f"Could not find sample column in CSV. Available columns: {list(df.columns)}"
+            f"Could not find a sample column in table. Available columns: {list(df.columns)}"
         )
 
     samples: Set[str] = set()
@@ -106,7 +150,7 @@ def _expand_merged_csv(
         sample_id = raw_sample if raw_sample else f"row_{idx}"
         samples.add(sample_id)
 
-        for symbol, status in _parse_amr_genotypes_cell(row.get(target_amr_col, "")):
+        for symbol, status in _parse_amr_genotypes_cell(row.get(amr_col_name, "")):
             expanded_rows.append(
                 {
                     "sample": sample_id,
@@ -115,7 +159,6 @@ def _expand_merged_csv(
                     "type": "AMR",
                     "subtype": status,
                     "method": status,
-                    # Default numeric metrics so identity/coverage/count modes work cleanly
                     "coverage": 100.0 if "COMPLETE" in status.upper() else 50.0,
                     "identity": 100.0 if "POINT" not in status.upper() else 99.0,
                 }
@@ -123,31 +166,25 @@ def _expand_merged_csv(
 
     return pd.DataFrame(expanded_rows), samples
 
-def detect_schema(columns: List[str]) -> Dict[str, str]:
-    cols_set = set(columns)
-    if "Gene symbol" in cols_set:
-        return SCHEMA_MAPPINGS["plus"]
-    elif "Element symbol" in cols_set:
-        return SCHEMA_MAPPINGS["legacy"]
-    else:
-        raise ValueError("Unrecognized file header schema.")
-
-
 
 def normalize_dataframe(
     df: pd.DataFrame,
     source_name: str = "dataframe",
     sample_col: Optional[str] = None,
+    amr_col: Optional[str] = None,
 ) -> tuple[pd.DataFrame, Set[str]]:
-    """Normalize either a merged_input DataFrame or an AMRFinder DataFrame."""
+    """Normalize either an AMR genotypes DataFrame or an AMRFinder DataFrame."""
     if df.empty:
         return pd.DataFrame(), {source_name}
 
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
-    if "AMR_genotypes" in df.columns:
-        return _expand_merged_csv(df, sample_col=sample_col)
+    resolved_amr_col = _find_amr_col(df, amr_col=amr_col)
+    if resolved_amr_col is not None:
+        return _expand_genotype_table(
+            df, amr_col_name=resolved_amr_col, sample_col=sample_col
+        )
 
     schema = detect_schema(df.columns.tolist())
     rename_dict = {v: k for k, v in schema.items() if v in df.columns}
@@ -165,23 +202,29 @@ def normalize_dataframe(
 
     return df, samples
 
+
 def read_and_normalize(
     source: Union[Path, str, pd.DataFrame],
     sample_col: Optional[str] = None,
+    amr_col: Optional[str] = None,
 ) -> tuple[pd.DataFrame, Set[str]]:
     if isinstance(source, pd.DataFrame):
-        return normalize_dataframe(source, source_name="dataframe", sample_col=sample_col)
+        return normalize_dataframe(
+            source, source_name="dataframe", sample_col=sample_col, amr_col=amr_col
+        )
 
     file_path = Path(source)
     try:
-        is_csv = file_path.suffix.lower() == ".csv"
-        sep = "," if is_csv else "\t"
+        sep = _detect_delimiter(file_path)
         df = pd.read_csv(file_path, sep=sep, dtype=str)
     except Exception as e:
         print(f"Warning: Could not read '{file_path}': {e}", file=sys.stderr)
         return pd.DataFrame(), set()
 
-    return normalize_dataframe(df, source_name=file_path.stem, sample_col=sample_col)
+    return normalize_dataframe(
+        df, source_name=file_path.stem, sample_col=sample_col, amr_col=amr_col
+    )
+
 
 def apply_filters(
     df: pd.DataFrame,
@@ -243,7 +286,6 @@ def pivot_matrix(
 
     df = df.copy()
 
-    # Pass symbol and optional sequence name to family resolver
     def _get_family(row: pd.Series) -> str:
         symbol = str(row.get("symbol", ""))
         name = str(row.get("name", "")) if "name" in row else ""
@@ -268,7 +310,6 @@ def pivot_matrix(
                 matched_genes = sorted(fam_df["symbol"].unique())
                 has_fam = len(matched_genes) > 0
 
-                # Family aggregated presence/metric column
                 if matrix_value == "detected":
                     row[f"{fam}_fam"] = "Detected" if has_fam else "Not Detected"
                 elif matrix_value == "binary":
@@ -278,10 +319,8 @@ def pivot_matrix(
                 elif matrix_value in ["identity", "coverage"]:
                     row[f"{fam}_fam"] = fam_df[matrix_value].max() if has_fam else 0.0
 
-                # Comma-separated list of detected allele symbols in this family
                 row[f"{fam}_fam_elements"] = ", ".join(matched_genes)
 
-                # Individual gene columns
                 for gene in fam_to_genes[fam]:
                     gene_df = fam_df[fam_df["symbol"] == gene]
                     has_gene = len(gene_df) > 0
@@ -365,13 +404,16 @@ def process_amrfinder_files(
     min_ident: Optional[float] = None,
     min_aln_len: Optional[int] = None,
     sample_col: Optional[str] = None,
+    amr_col: Optional[str] = None,
 ) -> pd.DataFrame:
     key_map = load_gene_key(key_file=key_file)
     normalized_dfs: List[pd.DataFrame] = []
     all_samples: Set[str] = set()
 
     for idx, item in enumerate(files):
-        df, file_samples = read_and_normalize(item, sample_col=sample_col)
+        df, file_samples = read_and_normalize(
+            item, sample_col=sample_col, amr_col=amr_col
+        )
         label = Path(item).stem if isinstance(item, (Path, str)) else f"df_{idx}"
         if not file_samples:
             file_samples = {label}
