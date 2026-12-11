@@ -35,5 +35,4 @@ jobs:
         python -m build
 
     - name: Publish package to PyPI
-      # Uses the official PyPA action to securely upload the contents of dist/
       uses: pypa/gh-action-pypi-publish@release/v1

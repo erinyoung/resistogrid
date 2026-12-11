@@ -2,6 +2,8 @@ name: Update Database
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1" # Every Monday at 06:00 UTC  # Optional: Automatically run on the 1st of every month at midnight UTC
 
 jobs:
   update-database:

@@ -4,18 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "resistogrid"
-version = "0.1.0.20260807.1"
-description = "Pivot NCBI AMRFinder and AMRFinderPlus long-format TSV outputs into sample-by-gene matrices."
+version = "0.4.0.20261028.1"
+description = "Pivot NCBI AMRFinder and Pathogen Detection long-format TSV outputs into sample-by-gene matrices."
 readme = "README.md"
-requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
     { name = "Erin Young", email = "eriny@utah.gov" }
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.8",
     "Programming Language :: Python :: 3.9",
