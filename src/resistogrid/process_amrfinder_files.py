@@ -1,386 +1,335 @@
-def process_amrfinder_files(
-    files: List[Union[Path, str, pd.DataFrame]],
-    output: Optional[Path] = None,
-    matrix_value: str = "binary",
-    group_by: str = "hierarchical",
-    sankey_out: Optional[Path] = None,
-    key_file: Optional[Path] = None,
-    gene_filter: Optional[str] = None,
-    element_types: Optional[List[str]] = None,
-    methods: Optional[List[str]] = None,
-    min_target_len: Optional[int] = None,
-    min_ref_len: Optional[int] = None,
-    min_cov: Optional[float] = None,
-    min_ident: Optional[float] = None,
-    min_aln_len: Optional[int] = None,
-    sample_col: Optional[str] = None,
-    amr_col: Optional[str] = None,
-) -> pd.DataFrame:
-    hierarchy = load_hierarchy_index(key_file=key_file)
-    normalized_dfs: List[pd.DataFrame] = []
-    all_samples: Set[str] = set()
+from __future__ import annotations
 
-    for idx, item in enumerate(files):
-        df, file_samples = read_and_normalize(
-            item, sample_col=sample_col, amr_col=amr_col
-        )
-        label = Path(item).stem if isinstance(item, (Path, str)) else f"df_{idx}"
-        if not file_samples:
-            file_samples = {label}
-        all_samples.update(file_samples)
+import logging
+import re
+from argparse import Namespace
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
-        if not df.empty:
-            filtered_df = apply_filters(
-                df=df,
-                gene_filter=gene_filter,
-                element_types=element_types,
-                methods=methods,
-                min_target_len=min_target_len,
-                min_ref_len=min_ref_len,
-                min_cov=min_cov,
-                min_ident=min_ident,
-                min_aln_len=min_aln_len,
-            )
-            normalized_dfs.append(filtered_df)
+import pandas as pd
 
-    combined_df = (
-        pd.concat(normalized_dfs, ignore_index=True)
-        if normalized_dfs
-        else pd.DataFrame()
-    )
+logger = logging.getLogger(__name__)
 
-    seq_names = _collect_seq_names(combined_df)
-    grid = build_base_grid(
-        df=combined_df, all_samples=all_samples, matrix_value=matrix_value
-    )
-    col_to_family = map_grid_columns_to_families(
-        list(grid.columns), hierarchy=hierarchy, seq_names=seq_names
-    )
-
-    if sankey_out and not combined_df.empty:
-        sankey_df = combined_df[["sample", "symbol"]].drop_duplicates().copy()
-        sankey_df["family"] = sankey_df["symbol"].map(
-            lambda sym: col_to_family.get(
-                str(sym),
-                resolve_family(
-                    str(sym),
-                    seq_name=seq_names.get(str(sym), ""),
-                    hierarchy=hierarchy,
-                ),
-            )
-        )
-        sankey_df = sankey_df[["sample", "family", "symbol"]].rename(
-            columns={"sample": "Source", "family": "Family", "symbol": "Target"}
-        )
-        sankey_out.parent.mkdir(parents=True, exist_ok=True)
-        sankey_df.to_csv(sankey_out, sep="\t", index=False)
-        print(f"Sankey long table written to: {sankey_out}")
-
-    matrix = apply_column_hierarchy(
-        grid=grid,
-        hierarchy=hierarchy,
-        matrix_value=matrix_value,
-        group_by=group_by,
-        seq_names=seq_names,
-    )
-    if output is not None:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        sep = "," if str(output).lower().endswith(".csv") else "\t"
-        matrix.to_csv(output, sep=sep)
-    return matrix
-
-def _collect_seq_names(df: pd.DataFrame) -> Dict[str, str]:
-    if df.empty or "symbol" not in df.columns or "name" not in df.columns:
-        return {}
-    seq_names: Dict[str, str] = {}
-    for sym, grp in df.groupby("symbol"):
-        names = [str(n).strip() for n in grp["name"].dropna() if str(n).strip()]
-        if names:
-            seq_names[str(sym)] = names[0]
-    return seq_names
-
-
-SCHEMA_MAPPINGS: Dict[str, Dict[str, str]] = {
-    "plus": {
-        "sample": "Name",
-        "symbol": "Gene symbol",
-        "name": "Sequence name",
-        "type": "Element type",
-        "method": "Method",
-        "target_len": "Target length",
-        "ref_len": "Reference sequence length",
-        "coverage": "% Coverage of reference sequence",
-        "identity": "% Identity to reference sequence",
-        "aln_len": "Alignment length",
-    },
-    "legacy": {
-        "sample": "Name",
-        "symbol": "Element symbol",
-        "name": "Element name",
-        "type": "Type",
-        "method": "Method",
-        "target_len": "Target length",
-        "ref_len": "Reference sequence length",
-        "coverage": "% Coverage of reference",
-        "identity": "% Identity to reference",
-        "aln_len": "Alignment length",
-    },
+COLUMN_ALIASES = {
+    "Element symbol": "gene",
+    "Gene symbol": "gene",
+    "Element name": "element_name",
+    "Sequence name": "element_name",
+    "Type": "element_type",
+    "Element type": "element_type",
+    "Subtype": "element_subtype",
+    "Element subtype": "element_subtype",
+    "% Coverage of reference": "coverage",
+    "% Coverage of reference sequence": "coverage",
+    "% Identity to reference": "identity",
+    "% Identity to reference sequence": "identity",
+    "Scope": "scope",
+    "Method": "method",
+    "Target length": "target_length",
+    "Reference sequence length": "ref_length",
+    "Alignment length": "aln_length",
+    "Class": "class_name",
+    "Subclass": "subclass_name",
 }
 
-AMR_GENOTYPE_CANDIDATES = ["AMR genotypes", "AMR_genotypes"]
+OUTPUT_COLUMNS = [
+    "sample",
+    "gene",
+    "element_name",
+    "element_type",
+    "element_subtype",
+    "scope",
+    "method",
+    "identity",
+    "coverage",
+    "source_file",
+]
 
 
-def detect_schema(columns: List[str]) -> Dict[str, str]:
-    cols_set = set(columns)
-    if "Element symbol" in cols_set:
-        return SCHEMA_MAPPINGS["legacy"]
-    if "Gene symbol" in cols_set:
-        return SCHEMA_MAPPINGS["plus"]
-    raise ValueError("Unrecognized file header schema.")
+def _infer_sample_from_path(file_path: Path) -> str:
+    stem = file_path.stem
+    return re.sub(r"_amrfinder$", "", stem, flags=re.IGNORECASE)
 
 
-def _detect_delimiter(file_path: Path) -> str:
-    try:
-        with file_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-            sample = "".join(fh.readline() for _ in range(5))
-        if sample:
-            try:
-                dialect = csv.Sniffer().sniff(sample, delimiters=["\t", ",", ";"])
-                return dialect.delimiter
-            except csv.Error:
-                return "\t" if sample.count("\t") >= sample.count(",") else ","
-    except Exception:
-        pass
-    return "," if file_path.suffix.lower() == ".csv" else "\t"
+def _normalize_str_filter(
+    values: Optional[Union[str, Sequence[str]]],
+) -> Optional[set[str]]:
+    if not values:
+        return None
+    if isinstance(values, str):
+        values = [values]
+    cleaned = {str(v).strip().upper() for v in values if str(v).strip()}
+    return cleaned or None
 
 
-
-
-def _find_amr_col(df: pd.DataFrame, amr_col: Optional[str] = None) -> Optional[str]:
-    if amr_col:
-        if amr_col in df.columns:
-            return amr_col
-        raise ValueError(
-            f"Specified AMR column '{amr_col}' not found. Available: {list(df.columns)}"
-        )
-    for cand in AMR_GENOTYPE_CANDIDATES:
-        if cand in df.columns:
-            return cand
-    return None
-
-def _parse_amr_genotypes_cell(raw_val: object) -> List[tuple[str, str]]:
-    """Parse an AMR genotypes cell (list string or comma-separated GENE=STATUS) into (symbol, status) pairs."""
-    if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
-        return []
-    text = str(raw_val).strip()
-    if not text or text.lower() in {"nan", "none", "[]"}:
-        return []
-
-    cleaned = re.sub(r'""', '"', text)
-
-    items: List[str] = []
-    if cleaned.startswith("[") and cleaned.endswith("]"):
-        try:
-            parsed = ast.literal_eval(cleaned)
-            if isinstance(parsed, (list, tuple, set)):
-                items = [str(x).strip() for x in parsed if str(x).strip()]
-            elif isinstance(parsed, str) and parsed.strip():
-                items = [parsed.strip()]
-        except Exception:
-            inner = cleaned[1:-1]
-            items = [part.strip().strip("'\"") for part in inner.split(",") if part.strip()]
-    else:
-        items = [part.strip().strip("'\"") for part in cleaned.split(",") if part.strip()]
-
-    hits: List[tuple[str, str]] = []
-    for entry in items:
-        entry = entry.strip().strip("'\"")
-        if not entry:
-            continue
-        if "=" in entry:
-            symbol, status = entry.rsplit("=", 1)
-            symbol = symbol.strip().strip("'\"")
-            status = status.strip().strip("'\"")
-        else:
-            symbol, status = entry, ""
-        if symbol:
-            hits.append((symbol, status))
-    return hits
-
-
-def normalize_dataframe(
+def _apply_numeric_min_filter(
     df: pd.DataFrame,
-    source_name: str = "dataframe",
-    sample_col: Optional[str] = None,
-    amr_col: Optional[str] = None,
-) -> tuple[pd.DataFrame, Set[str]]:
-    """Normalize either an AMR genotypes DataFrame or an AMRFinder DataFrame."""
+    col: str,
+    threshold: Optional[float],
+    label: str,
+) -> pd.DataFrame:
+    if threshold is None or df.empty or col not in df.columns:
+        return df
+    numeric = pd.to_numeric(df[col], errors="coerce")
+    before = len(df)
+    filtered = df[numeric >= threshold]
+    logger.debug(
+        "Filter %s >= %s: %d -> %d rows", label, threshold, before, len(filtered)
+    )
+    return filtered
+
+
+def read_amrfinder_file(file_path: Path) -> pd.DataFrame:
+    """Read and normalize a single AMRFinder / AMRFinderPlus TSV/CSV file."""
+    sep = "," if file_path.suffix.lower() == ".csv" else "\t"
+    df = pd.read_csv(file_path, sep=sep, dtype=str, encoding="utf-8-sig")
+
     if df.empty:
-        return pd.DataFrame(), {source_name}
-
-    df = df.copy()
-    df.columns = [str(c).strip() for c in df.columns]
-
-    resolved_amr_col = _find_amr_col(df, amr_col=amr_col)
-    if resolved_amr_col is not None:
-        return _expand_genotype_table(
-            df, amr_col_name=resolved_amr_col, sample_col=sample_col
+        sample_id = _infer_sample_from_path(file_path)
+        logger.warning(
+            "AMRFinder file is empty: %s (sample=%s)", file_path, sample_id
         )
+        return pd.DataFrame(columns=OUTPUT_COLUMNS)
 
-    schema = detect_schema(df.columns.tolist())
-    rename_dict = {v: k for k, v in schema.items() if v in df.columns}
-    df = df.rename(columns=rename_dict)
-
-    if "sample" not in df.columns or df["sample"].dropna().empty:
-        df["sample"] = source_name
-
-    samples = set(df["sample"].dropna().astype(str).unique())
-
-    numeric_cols = ["target_len", "ref_len", "coverage", "identity", "aln_len"]
-    for col in numeric_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    return df, samples
-
-
-def read_and_normalize(
-    source: Union[Path, str, pd.DataFrame],
-    sample_col: Optional[str] = None,
-    amr_col: Optional[str] = None,
-) -> tuple[pd.DataFrame, Set[str]]:
-    if isinstance(source, pd.DataFrame):
-        return normalize_dataframe(
-            source, source_name="dataframe", sample_col=sample_col, amr_col=amr_col
-        )
-
-    file_path = Path(source)
-    try:
-        sep = _detect_delimiter(file_path)
-        df = pd.read_csv(file_path, sep=sep, dtype=str)
-    except Exception as e:
-        print(f"Warning: Could not read '{file_path}': {e}", file=sys.stderr)
-        return pd.DataFrame(), set()
-
-    return normalize_dataframe(
-        df, source_name=file_path.stem, sample_col=sample_col, amr_col=amr_col
+    df = df.rename(
+        columns={k: v for k, v in COLUMN_ALIASES.items() if k in df.columns}
     )
 
+    fallback_sample = _infer_sample_from_path(file_path)
+    if "Name" in df.columns:
+        name_series = df["Name"].fillna("").astype(str).str.strip()
+        df["sample"] = name_series.where(name_series != "", fallback_sample)
+    else:
+        df["sample"] = fallback_sample
 
-def apply_filters(
-    df: pd.DataFrame,
-    gene_filter: Optional[str] = None,
-    element_types: Optional[List[str]] = None,
-    methods: Optional[List[str]] = None,
-    min_target_len: Optional[int] = None,
-    min_ref_len: Optional[int] = None,
-    min_cov: Optional[float] = None,
-    min_ident: Optional[float] = None,
-    min_aln_len: Optional[int] = None,
-    exclude_partial: bool = False,
-) -> pd.DataFrame:
+    for col in (
+        "element_type",
+        "element_subtype",
+        "scope",
+        "method",
+        "gene",
+        "element_name",
+    ):
+        if col not in df.columns:
+            df[col] = ""
+        else:
+            df[col] = df[col].fillna("").astype(str).str.strip()
+
+    for num_col in (
+        "identity",
+        "coverage",
+        "target_length",
+        "ref_length",
+        "aln_length",
+    ):
+        if num_col in df.columns:
+            df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
+
+    df["source_file"] = file_path.name
+
+    keep_cols = [
+        c
+        for c in OUTPUT_COLUMNS + ["target_length", "ref_length", "aln_length"]
+        if c in df.columns
+    ]
+    return df[keep_cols]
+
+
+def filter_amrfinder_df(df: pd.DataFrame, parsed_args: Namespace) -> pd.DataFrame:
+    """Apply shared and AMRFinder-specific CLI filters to a normalized DataFrame."""
     if df.empty:
         return df
 
-    if exclude_partial:
-        status_series = pd.Series("", index=df.index, dtype=str)
-        for col in ("subtype", "method"):
-            if col in df.columns:
-                status_series = status_series + " " + df[col].fillna("").astype(str)
-        partial_mask = status_series.str.upper().str.contains("PARTIAL", regex=False)
-        df = df[~partial_mask]
+    filtered = df.copy()
 
-    if df.empty:
-        return df
+    gene_filters = getattr(parsed_args, "gene_filter", None)
+    if gene_filters:
+        if isinstance(gene_filters, str):
+            gene_filters = [gene_filters]
+        terms = [str(g).strip() for g in gene_filters if str(g).strip()]
+        if terms:
+            pattern = "|".join(re.escape(t) for t in terms)
+            before = len(filtered)
+            sym_match = filtered["gene"].str.contains(
+                pattern, case=False, na=False, regex=True
+            )
+            name_match = filtered["element_name"].str.contains(
+                pattern, case=False, na=False, regex=True
+            )
+            filtered = filtered[sym_match | name_match]
+            logger.debug(
+                "Filter gene_filter %s: %d -> %d rows", terms, before, len(filtered)
+            )
 
-    if gene_filter:
-        pattern = gene_filter.lower()
-        symbol_match = df["symbol"].fillna("").str.lower().str.contains(pattern)
-        name_match = (
-            df["name"].fillna("").str.lower().str.contains(pattern)
-            if "name" in df.columns
-            else False
+    element_types = _normalize_str_filter(
+        getattr(parsed_args, "element_type", None)
+    )
+    if element_types:
+        type_match = filtered["element_type"].str.upper().isin(element_types)
+        subtype_match = filtered["element_subtype"].str.upper().isin(element_types)
+        before = len(filtered)
+        filtered = filtered[type_match | subtype_match]
+        logger.debug(
+            "Filter element_type/subtype %s: %d -> %d rows",
+            sorted(element_types),
+            before,
+            len(filtered),
         )
-        df = df[symbol_match | name_match]
 
-    if element_types and "type" in df.columns:
-        types_upper = {t.upper() for t in element_types}
-        df = df[df["type"].fillna("").str.upper().isin(types_upper)]
+    scope = getattr(parsed_args, "scope", None)
+    if scope:
+        before = len(filtered)
+        filtered = filtered[filtered["scope"].str.lower() == str(scope).lower()]
+        logger.debug("Filter scope=%s: %d -> %d rows", scope, before, len(filtered))
 
-    if methods and "method" in df.columns:
-        methods_upper = {m.upper() for m in methods}
-        df = df[df["method"].fillna("").str.upper().isin(methods_upper)]
+    methods = _normalize_str_filter(getattr(parsed_args, "method", None))
+    if methods:
+        before = len(filtered)
+        filtered = filtered[filtered["method"].str.upper().isin(methods)]
+        logger.debug(
+            "Filter method %s: %d -> %d rows", sorted(methods), before, len(filtered)
+        )
 
-    if min_target_len is not None and "target_len" in df.columns:
-        df = df[df["target_len"] >= min_target_len]
-    if min_ref_len is not None and "ref_len" in df.columns:
-        df = df[df["ref_len"] >= min_ref_len]
-    if min_cov is not None and "coverage" in df.columns:
-        df = df[df["coverage"] >= min_cov]
-    if min_ident is not None and "identity" in df.columns:
-        df = df[df["identity"] >= min_ident]
-    if min_aln_len is not None and "aln_len" in df.columns:
-        df = df[df["aln_len"] >= min_aln_len]
+    filtered = _apply_numeric_min_filter(
+        filtered,
+        "target_length",
+        getattr(parsed_args, "min_target_len", None),
+        "min_target_len",
+    )
+    filtered = _apply_numeric_min_filter(
+        filtered,
+        "ref_length",
+        getattr(parsed_args, "min_ref_len", None),
+        "min_ref_len",
+    )
+    filtered = _apply_numeric_min_filter(
+        filtered, "coverage", getattr(parsed_args, "min_cov", None), "min_cov"
+    )
+    filtered = _apply_numeric_min_filter(
+        filtered, "identity", getattr(parsed_args, "min_ident", None), "min_ident"
+    )
+    filtered = _apply_numeric_min_filter(
+        filtered,
+        "aln_length",
+        getattr(parsed_args, "min_aln_len", None),
+        "min_aln_len",
+    )
 
-    return df
+    drop_cols = [
+        c
+        for c in ("target_length", "ref_length", "aln_length")
+        if c in filtered.columns
+    ]
+    if drop_cols:
+        filtered = filtered.drop(columns=drop_cols)
+
+    return filtered.reset_index(drop=True)
 
 
-
-def build_base_grid(
+def pivot_amrfinder_matrix(
     df: pd.DataFrame,
-    all_samples: Set[str],
-    matrix_value: str,
+    samples: Sequence[str],
+    matrix_value: str = "detected",
 ) -> pd.DataFrame:
-    """Stage 1: Build the sample x column-symbol grid."""
-    if df.empty:
-        grid = pd.DataFrame(index=sorted(all_samples))
-        grid.index.name = "Sample"
-        return grid
+    """Pivot filtered AMRFinder hits into a sample x gene matrix."""
+    fill_default: object = "Not Detected" if matrix_value == "detected" else 0
 
-    agg_df = df.copy()
-    if "identity" not in agg_df.columns:
-        agg_df["identity"] = 1.0
+    if df.empty:
+        return pd.DataFrame(index=pd.Index(list(dict.fromkeys(samples)), name="Sample"))
+
+    working = df[df["gene"].astype(str).str.strip() != ""].copy()
+
+    if working.empty:
+        return pd.DataFrame(index=pd.Index(list(dict.fromkeys(samples)), name="Sample"))
 
     if matrix_value == "detected":
-        grid = agg_df.pivot_table(
+        matrix = working.assign(_val="Detected").pivot_table(
             index="sample",
-            columns="symbol",
-            values="identity",
-            aggfunc=lambda x: "Detected" if len(x) > 0 else "Not Detected",
+            columns="gene",
+            values="_val",
+            aggfunc="first",
             fill_value="Not Detected",
         )
     elif matrix_value == "binary":
-        grid = agg_df.pivot_table(
-            index="sample",
-            columns="symbol",
-            values="identity",
-            aggfunc=lambda x: 1 if len(x) > 0 else 0,
-            fill_value=0,
+        matrix = (
+            working.assign(_val=1)
+            .pivot_table(
+                index="sample",
+                columns="gene",
+                values="_val",
+                aggfunc="max",
+                fill_value=0,
+            )
+            .astype(int)
         )
     elif matrix_value == "count":
-        grid = agg_df.pivot_table(
-            index="sample",
-            columns="symbol",
-            values="identity",
-            aggfunc="count",
-            fill_value=0,
+        matrix = (
+            working.assign(_val=1)
+            .pivot_table(
+                index="sample",
+                columns="gene",
+                values="_val",
+                aggfunc="sum",
+                fill_value=0,
+            )
+            .astype(int)
         )
     elif matrix_value in {"identity", "coverage"}:
-        val_col = matrix_value if matrix_value in agg_df.columns else "identity"
-        grid = agg_df.pivot_table(
+        matrix = working.pivot_table(
             index="sample",
-            columns="symbol",
-            values=val_col,
+            columns="gene",
+            values=matrix_value,
             aggfunc="max",
             fill_value=0.0,
         )
     else:
-        raise ValueError(f"Unsupported matrix value mode: {matrix_value}")
+        raise ValueError(f"Unsupported --matrix-value: '{matrix_value}'")
 
-    fill_val = "Not Detected" if matrix_value == "detected" else 0
-    grid = grid.reindex(sorted(all_samples), fill_value=fill_val)
-    grid.index.name = "Sample"
-    return grid
+    ordered_samples = list(dict.fromkeys(list(samples) + list(matrix.index)))
+    matrix = matrix.reindex(ordered_samples, fill_value=fill_default)
+    matrix.index.name = "Sample"
+    matrix = matrix.reindex(sorted(matrix.columns), axis=1)
+    return matrix
 
 
+def process_amrfinder_files(
+    files: Iterable[Union[Path, Tuple[Path, str]]],
+    parsed_args: Namespace,
+) -> pd.DataFrame:
+    """Read, filter, and pivot AMRFinder / AMRFinderPlus files into a sample x gene matrix."""
+    frames: List[pd.DataFrame] = []
+    discovered_samples: List[str] = []
 
+    for item in files:
+        file_path, ftype = item if isinstance(item, tuple) else (item, "amrfinder")
+        file_path = Path(file_path)
+        logger.info(f"Processing {ftype} file: {file_path}")
+
+        df = read_amrfinder_file(file_path)
+        if not df.empty:
+            for s in df["sample"].dropna().astype(str):
+                if s not in discovered_samples:
+                    discovered_samples.append(s)
+        else:
+            fallback = _infer_sample_from_path(file_path)
+            if fallback not in discovered_samples:
+                discovered_samples.append(fallback)
+
+        filtered = filter_amrfinder_df(df, parsed_args)
+        frames.append(filtered)
+
+    if frames:
+        combined = pd.concat(frames, ignore_index=True)
+        for col in OUTPUT_COLUMNS:
+            if col not in combined.columns:
+                combined[col] = pd.NA
+        combined = combined[OUTPUT_COLUMNS]
+    else:
+        combined = pd.DataFrame(columns=OUTPUT_COLUMNS)
+
+    matrix_value = getattr(parsed_args, "matrix_value", "detected")
+    return pivot_amrfinder_matrix(
+        df=combined,
+        samples=discovered_samples,
+        matrix_value=matrix_value,
+    )
