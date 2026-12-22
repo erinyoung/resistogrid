@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from resistogrid.converter import process_amrfinder_files
+from resistogrid.io import expand_file_inputs
 from resistogrid.key import update_gene_key
 
 
@@ -77,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         type=Path,
         required=False,
-        help="One or more space-separated AMRFinder/AMRFinderPlus TSV output files.",
+        help="One or more AMRFinder/AMRFinderPlus TSV/CSV files or directories.",
     )
     io_group.add_argument(
         "-o",
@@ -175,6 +176,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Minimum required Alignment length.",
     )
+    filter_group.add_argument(
+        "--exclude-partial",
+        action="store_true",
+        default=False,
+        help="Exclude partial matches for Pathogen Detection output.",
+    )
 
     return parser
 
@@ -194,26 +201,35 @@ def main(args: Optional[List[str]] = None) -> None:
 
     if not parsed_args.files:
         parser.error(
-            "the following arguments are required: -f/--files (unless running --update-db)"
+            "The following arguments are required: -f/--files (unless running --update-db)"
         )
 
-    missing_files = [f for f in parsed_args.files if not f.is_file()]
-    if missing_files:
+    missing_paths = [p for p in parsed_args.files if not p.exists()]
+    if missing_paths:
         print(
-            f"Error: The following input file(s) do not exist:\n  "
-            + "\n  ".join(str(f) for f in missing_files),
+            "Error: The following input path(s) do not exist:\n  "
+            + "\n  ".join(str(p) for p in missing_paths),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    expanded_files = expand_file_inputs(parsed_args.files)
+    if not expanded_files:
+        print(
+            "Error: No supported input files found in provided paths.",
             file=sys.stderr,
         )
         sys.exit(1)
 
     try:
         process_amrfinder_files(
-            files=parsed_args.files,
+            files=expanded_files,
             output=parsed_args.output,
             matrix_value=parsed_args.matrix_value,
             group_by=parsed_args.group_by,
             sankey_out=parsed_args.sankey_out,
             key_file=parsed_args.key_file,
+            amr_col=parsed_args.amr_col,
             gene_filter=parsed_args.gene_filter,
             element_types=parsed_args.element_type,
             methods=parsed_args.method,
@@ -222,6 +238,7 @@ def main(args: Optional[List[str]] = None) -> None:
             min_cov=parsed_args.min_cov,
             min_ident=parsed_args.min_ident,
             min_aln_len=parsed_args.min_aln_len,
+            exclude_partial=parsed_args.exclude_partial,
         )
         print(f"Success! Pivoted matrix written to: {parsed_args.output}")
     except Exception as e:
