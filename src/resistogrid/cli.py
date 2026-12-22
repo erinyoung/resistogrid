@@ -319,3 +319,8 @@ def main(args: Optional[List[str]] = None) -> None:
 
 if __name__ == "__main__":
     main()
+
+# TODO : family genes to the front of matrix
+# TODO : add option for sankey graph filename
+# TODO : update deps to include matplotlib
+# TODO : redo tests (include sankey stuff)
