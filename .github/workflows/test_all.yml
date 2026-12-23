@@ -1,10 +1,7 @@
 name: Test All Features
 
 on:
-  push:
-    branches: ["main", "master"]
   pull_request:
-    branches: ["main", "master"]
   workflow_dispatch:
 
 jobs:
