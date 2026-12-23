@@ -106,7 +106,9 @@ def determine_file_type(file_path: Path) -> str:
 def convert_files(
     files: Iterable[Path],
     parsed_args: Namespace,
-) -> None:
+    *,
+    write_output: bool = True,
+) -> pd.DataFrame:
     logger.info("Converting input files to resistogrid matrix...")
 
     expanded_files = expand_file_inputs(files)
@@ -173,7 +175,6 @@ def convert_files(
         matrices.append(pd_df)
 
     final_matrix = combine_matrices(matrices, matrix_value=matrix_value)
-
     sankey_out = getattr(parsed_args, "sankey_out", None)
 
     if getattr(parsed_args, "add_hierarchy", False):
@@ -196,5 +197,9 @@ def convert_files(
             "Skipping --sankey-out (%s) because -r/--add-hierarchy is not enabled.",
             sankey_out,
         )
-    
-    export_matrix(final_matrix, parsed_args.output)
+
+    output_path = getattr(parsed_args, "output", None)
+    if write_output and output_path is not None:
+        export_matrix(final_matrix, output_path)
+
+    return final_matrix
