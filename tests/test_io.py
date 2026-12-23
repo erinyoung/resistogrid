@@ -23,6 +23,7 @@ def test_expand_file_inputs_and_dedup(tmp_path):
     assert file_ignored.resolve() not in resolved
     assert len(expanded) == 1
 
+
 def test_export_matrix_tsv_and_csv(tmp_path):
     df = pd.DataFrame({"blaTEM-1": [1, 0]}, index=pd.Index(["S1", "S2"], name="Sample"))
 
