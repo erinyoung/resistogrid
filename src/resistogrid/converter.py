@@ -178,6 +178,15 @@ def convert_files(
         )
 
         sankey_out = getattr(parsed_args, "sankey_out", None)
+
+    if getattr(parsed_args, "add_hierarchy", False):
+        final_matrix = add_hierarchy_columns(
+            matrix=final_matrix,
+            matrix_value=matrix_value,
+            key_file=getattr(parsed_args, "key_file", None),
+            include_count_col=getattr(parsed_args, "hierarchy_counts", False),
+        )
+
         if sankey_out is not None:
             write_sankey_tsv(
                 matrix=final_matrix,
@@ -185,5 +194,10 @@ def convert_files(
                 matrix_value=matrix_value,
                 key_file=getattr(parsed_args, "key_file", None),
             )
-
+    elif sankey_out is not None:
+        logger.warning(
+            "Skipping --sankey-out (%s) because -r/--add-hierarchy is not enabled.",
+            sankey_out,
+        )
+    
     export_matrix(final_matrix, parsed_args.output)

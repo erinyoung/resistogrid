@@ -239,6 +239,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter by minimum required Alignment length.",
     )
 
+    # TODO : allow matrix of only heirarchy
+    # TODO : add support for abricate
+
     # Pathogen Detection Filtering & Parsing Options
     filter_pd = parser.add_argument_group("Pathogen Detection Filtering Options")
     filter_pd.add_argument(
