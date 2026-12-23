@@ -1,11 +1,14 @@
 import argparse
+import logging
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import List, Optional
 
-from resistogrid.converter import process_amrfinder_files
-from resistogrid.key import update_gene_key
+from resistogrid.converter import convert_files
+from resistogrid.update_db import update_db
+
+logger = logging.getLogger(__name__)
 
 
 def get_version() -> str:
@@ -37,15 +40,50 @@ def get_version() -> str:
 
 __version__ = get_version()
 
+PD_GENOTYPE_CHOICES = ("amr", "amr-core", "virulence", "stress", "all")
+PD_MATCH_CHOICES = (
+    "COMPLETE",
+    "POINT",
+    "HMM",
+    "PARTIAL",
+    "PARTIAL_END_OF_CONTIG",
+    "INTERNAL_STOP",
+    "MISTRANSLATION",
+)
+
+
+def configure_logging(quiet: bool = False, debug: bool = False) -> None:
+    """Configure package-wide logging output to stderr."""
+    if debug:
+        level = logging.DEBUG
+        fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    elif quiet:
+        level = logging.WARNING
+        fmt = "%(levelname)s: %(message)s"
+    else:
+        level = logging.INFO
+        fmt = "%(levelname)s: %(message)s"
+
+    logging.basicConfig(
+        level=level,
+        format=fmt,
+        datefmt="%H:%M:%S",
+        stream=sys.stderr,
+        force=True,
+    )
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="resistogrid",
-        description="Pivot NCBI AMRFinder/AMRFinderPlus long-format outputs into sample x gene matrices.",
+        description=(
+            "Pivot NCBI AMRFinder/AMRFinderPlus and Pathogen Detection outputs "
+            "into tidy sample x gene matrices."
+        ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
-    # Package Version
+    # Package Version & Logging Verbosity
     parser.add_argument(
         "-v",
         "--version",
@@ -53,9 +91,25 @@ def build_parser() -> argparse.ArgumentParser:
         version=f"%(prog)s {__version__}",
         help="Show program's version number and exit.",
     )
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        default=False,
+        help="Suppress informational messages (only show warnings and errors).",
+    )
+    verbosity.add_argument(
+        "-d",
+        "--debug",
+        action="store_true",
+        default=False,
+        help="Enable verbose debug logging.",
+    )
 
     # Database Update Command
     parser.add_argument(
+        "-u",
         "--update-db",
         nargs="?",
         const=Path("DEFAULT"),
@@ -77,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         type=Path,
         required=False,
-        help="One or more space-separated AMRFinder/AMRFinderPlus TSV output files.",
+        help="One or more AMRFinder/AMRFinderPlus or Pathogen Detection TSV/CSV files or directories.",
     )
     io_group.add_argument(
         "-o",
@@ -93,87 +147,143 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to output a 3-column TSV (Sample, Family, Gene) for Sankey diagrams.",
     )
     io_group.add_argument(
+        "-k",
         "--key-file",
         type=Path,
         default=None,
         help="Optional path to a custom ncbi_hierarchy.csv file instead of package defaults.",
     )
-    io_group.add_argument(
-        "--amr-col",
-        type=str,
-        default=None,
-        help="Column name containing AMR genotypes/genes in CSV inputs (default: AMR_genotypes).",
-    )
 
-    # Matrix Value & Hierarchy Options
-    matrix_group = parser.add_argument_group("Matrix Value & Hierarchy Options")
+    # Matrix Value Options
+    matrix_group = parser.add_argument_group("Matrix Value Options")
     matrix_group.add_argument(
+        "-m",
         "--matrix-value",
         choices=["detected", "binary", "identity", "coverage", "count"],
         default="detected",
-        help="Value type to populate in matrix cells: 'detected' ('Detected'/'Not Detected'), 'binary' (1/0), '%% identity', '%% coverage', or hit 'count'.",
-    )
-    matrix_group.add_argument(
-        "--group-by",
-        choices=["hierarchical", "symbol", "family", "family_symbol"],
-        default="hierarchical",
-        help="Matrix column grouping level: 'hierarchical' ({fam}_fam, {fam}_fam_elements, {gene}), exact 'symbol', parent 'family', or 'family_symbol' (e.g. blaOXA___blaOXA-23).",
+        help=(
+            "Value type to populate in matrix cells: 'detected' ('Detected'/'Not Detected'), "
+            "'binary' (1/0), 'identity' (%% identity, AMRFinder only), "
+            "'coverage' (%% coverage, AMRFinder only), or 'count' (hit count)."
+        ),
     )
 
-    # Filtering Options
-    filter_group = parser.add_argument_group("Filtering Options")
-    filter_group.add_argument(
+    # Shared Filtering Options
+    filter_shared = parser.add_argument_group("Shared Filtering Options")
+    filter_shared.add_argument(
         "-g",
         "--gene-filter",
+        nargs="+",
         type=str,
         default=None,
-        help="Filter results by matching substring in Gene/Element Symbol or Name (case-insensitive).",
+        help="Filter results by matching one or more substrings in Gene/Element Symbol or Name (case-insensitive).",
     )
-    filter_group.add_argument(
-        "-t",
+
+    filter_shared.add_argument(
+        "-r",
+        "--add-hierarchy",
+        action="store_true",
+        default=False,
+        help="Add gene family hierarchy columns to the output matrix (requires ncbi_hierarchy.csv).",
+    )
+    filter_shared.add_argument(
+        "--hierarchy-counts",
+        action="store_true",
+        default=False,
+        help="Also include <family>_count columns when --add-hierarchy is enabled.",
+    )
+
+    # Filtering Options for AMRFinder / AMRFinderPlus
+    filter_amrfinder = parser.add_argument_group(
+        "Filtering Options for AMRFinder Results"
+    )
+    filter_amrfinder.add_argument(
         "--element-type",
         nargs="+",
         type=str,
         default=None,
-        help="Filter by Element Type (e.g., AMR, VIRULENCE, STRESS, POINT).",
+        help="Filter by Element Type or Subtype (e.g., AMR, VIRULENCE, STRESS, POINT, BIOCIDE).",
     )
-    filter_group.add_argument(
-        "-m",
+    filter_amrfinder.add_argument(
+        "-s",
+        "--scope",
+        choices=["core", "plus"],
+        default=None,
+        help="Filter AMRFinder results by database scope ('core' or 'plus').",
+    )
+    filter_amrfinder.add_argument(
         "--method",
         nargs="+",
         type=str,
         default=None,
-        help="Filter by identification method (e.g., BLASTX, EXACTX, PARTIALX, ALLELEX, POINTX).",
+        help="Filter by identification method (e.g., BLASTX, EXACTX, PARTIALX, PARTIAL_CONTIG_ENDX, ALLELEX, POINTX).",
     )
-    filter_group.add_argument(
+    filter_amrfinder.add_argument(
         "--min-target-len",
         type=int,
         default=None,
-        help="Minimum required Target length.",
+        help="Filter by minimum required Target length.",
     )
-    filter_group.add_argument(
+    filter_amrfinder.add_argument(
         "--min-ref-len",
         type=int,
         default=None,
-        help="Minimum required Reference sequence length.",
+        help="Filter by minimum required Reference sequence length.",
     )
-    filter_group.add_argument(
+    filter_amrfinder.add_argument(
         "--min-cov",
         type=float,
         default=None,
-        help="Minimum required %% Coverage of reference sequence (0.0 - 100.0).",
+        help="Filter by minimum required %% Coverage of reference sequence (0.0 - 100.0).",
     )
-    filter_group.add_argument(
+    filter_amrfinder.add_argument(
         "--min-ident",
         type=float,
         default=None,
-        help="Minimum required %% Identity to reference sequence (0.0 - 100.0).",
+        help="Filter by minimum required %% Identity to reference sequence (0.0 - 100.0).",
     )
-    filter_group.add_argument(
+    filter_amrfinder.add_argument(
         "--min-aln-len",
         type=int,
         default=None,
-        help="Minimum required Alignment length.",
+        help="Filter by minimum required Alignment length.",
+    )
+
+    # TODO : allow matrix of only heirarchy
+    # TODO : add support for abricate
+
+    # Pathogen Detection Filtering & Parsing Options
+    filter_pd = parser.add_argument_group("Pathogen Detection Filtering Options")
+    filter_pd.add_argument(
+        "-p",
+        "--pd-genotypes",
+        nargs="+",
+        choices=PD_GENOTYPE_CHOICES,
+        default=["amr"],
+        help=(
+            "Which Pathogen Detection genotype column(s) to include: "
+            "'amr' (AMR genotypes), 'amr-core' (AMR genotypes core), "
+            "'virulence' (Virulence genotypes), 'stress' (Stress genotypes), "
+            "or 'all' (amr + virulence + stress)."
+        ),
+    )
+    filter_pd.add_argument(
+        "--pd-match-types",
+        nargs="+",
+        type=str.upper,
+        choices=PD_MATCH_CHOICES,
+        default=None,
+        help="Only include Pathogen Detection hits with these match types (e.g., COMPLETE POINT HMM).",
+    )
+    filter_pd.add_argument(
+        "--pd-id-col",
+        type=str,
+        default=None,
+        help=(
+            "Column to use as Sample ID in Pathogen Detection files "
+            "(e.g., 'BioSample', 'Assembly', 'Isolate', 'Strain', 'Isolate identifiers'). "
+            "Defaults to automatic fallback if omitted."
+        ),
     )
 
     return parser
@@ -182,52 +292,47 @@ def build_parser() -> argparse.ArgumentParser:
 def main(args: Optional[List[str]] = None) -> None:
     parser = build_parser()
     parsed_args = parser.parse_args(args)
+    configure_logging(quiet=parsed_args.quiet, debug=parsed_args.debug)
 
     if parsed_args.update_db is not None:
         target_dir = (
-            None
-            if parsed_args.update_db == Path("DEFAULT")
-            else parsed_args.update_db
+            None if parsed_args.update_db == Path("DEFAULT") else parsed_args.update_db
         )
-        update_gene_key(target_dir=target_dir)
+        try:
+            update_db(target_dir=target_dir)
+        except Exception:
+            if parsed_args.debug:
+                logger.exception("Traceback for database update failure:")
+            sys.exit(1)
         sys.exit(0)
 
     if not parsed_args.files:
         parser.error(
-            "the following arguments are required: -f/--files (unless running --update-db)"
+            "The following arguments are required: -f/--files (unless running --update-db)"
         )
-
-    missing_files = [f for f in parsed_args.files if not f.is_file()]
-    if missing_files:
-        print(
-            f"Error: The following input file(s) do not exist:\n  "
-            + "\n  ".join(str(f) for f in missing_files),
-            file=sys.stderr,
-        )
-        sys.exit(1)
 
     try:
-        process_amrfinder_files(
+        convert_files(
             files=parsed_args.files,
-            output=parsed_args.output,
-            matrix_value=parsed_args.matrix_value,
-            group_by=parsed_args.group_by,
-            sankey_out=parsed_args.sankey_out,
-            key_file=parsed_args.key_file,
-            gene_filter=parsed_args.gene_filter,
-            element_types=parsed_args.element_type,
-            methods=parsed_args.method,
-            min_target_len=parsed_args.min_target_len,
-            min_ref_len=parsed_args.min_ref_len,
-            min_cov=parsed_args.min_cov,
-            min_ident=parsed_args.min_ident,
-            min_aln_len=parsed_args.min_aln_len,
+            parsed_args=parsed_args,
         )
-        print(f"Success! Pivoted matrix written to: {parsed_args.output}")
+        logger.info("Success! Pivoted matrix written to: %s", parsed_args.output)
+    except (FileNotFoundError, ValueError) as e:
+        logger.error("%s", e)
+        if parsed_args.debug:
+            logger.exception("Traceback:")
+        sys.exit(1)
     except Exception as e:
-        print(f"Execution failed: {e}", file=sys.stderr)
+        logger.error("Execution failed: %s", e)
+        if parsed_args.debug:
+            logger.exception("Traceback:")
         sys.exit(1)
 
 
 if __name__ == "__main__":
     main()
+
+# TODO : family genes to the front of matrix
+# TODO : add option for sankey graph filename
+# TODO : update deps to include matplotlib
+# TODO : redo tests (include sankey stuff)

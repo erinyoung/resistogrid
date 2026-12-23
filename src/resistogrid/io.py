@@ -1,42 +1,30 @@
-import sys
+from __future__ import annotations
+
+import logging
 from pathlib import Path
-from typing import List
+from typing import Union
+
 import pandas as pd
 
-
-def expand_file_inputs(paths: list) -> list:
-    resolved = []
-    for item in paths:
-        if isinstance(item, pd.DataFrame):
-            resolved.append(item)
-            continue
-        p = Path(item)
-        if p.is_dir():
-            resolved.extend(
-                sorted(
-                    f for f in p.rglob("*")
-                    if f.is_file() and f.suffix.lower() in {".tsv", ".txt", ".csv"}
-                )
-            )
-        elif p.is_file():
-            resolved.append(p)
-        else:
-            print(f"Warning: Input path '{p}' does not exist.", file=sys.stderr)
-    return resolved
+logger = logging.getLogger(__name__)
 
 
-def read_tsv_raw(file_path: Path) -> pd.DataFrame:
-    """Safely load a raw tab-delimited AMRFinder file into a DataFrame as strings."""
-    try:
-        return pd.read_csv(file_path, sep="\t", dtype=str)
-    except Exception as e:
-        print(f"Warning: Failed to read file '{file_path}': {e}", file=sys.stderr)
-        return pd.DataFrame()
+def export_matrix(matrix: pd.DataFrame, output_path: Union[Path, str]) -> Path:
+    """Write the processed matrix to disk.
 
+    Uses comma separation for .csv and tab separation for all other extensions.
+    """
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
 
-def export_matrix(matrix: pd.DataFrame, output_path: Path) -> None:
-    """Write the processed matrix to disk. Uses comma separation for .csv and tab for all others."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    sep = "," if out.suffix.lower() == ".csv" else "\t"
+    index_label = matrix.index.name or "Sample"
+    matrix.to_csv(out, sep=sep, index=True, index_label=index_label)
 
-    sep = "," if output_path.suffix.lower() == ".csv" else "\t"
-    matrix.to_csv(output_path, sep=sep)
+    logger.info(
+        "Wrote matrix (%d sample(s) x %d column(s)) to: %s",
+        len(matrix.index),
+        len(matrix.columns),
+        out,
+    )
+    return out
