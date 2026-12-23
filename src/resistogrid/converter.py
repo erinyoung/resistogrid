@@ -68,9 +68,10 @@ def _read_header(file_path: Path) -> List[str]:
             if not line.strip():
                 continue
             delimiter = "\t" if "\t" in line else ","
-            return [col.strip() for col in next(csv.reader([line], delimiter=delimiter))]
+            return [
+                col.strip() for col in next(csv.reader([line], delimiter=delimiter))
+            ]
     return []
-
 
 
 def determine_file_type(file_path: Path) -> str:
@@ -159,12 +160,16 @@ def convert_files(
 
     if amrfinder_files:
         amr_df = process_amrfinder_files(amrfinder_files, parsed_args)
-        logger.info(f"Processed {len(amr_df.index)} AMRFinder hit(s) across {len(amr_df.columns)} sample(s).")
+        logger.info(
+            f"Processed {len(amr_df.index)} AMRFinder hit(s) across {len(amr_df.columns)} sample(s)."
+        )
         matrices.append(amr_df)
 
     if pd_files:
         pd_df = process_pathogen_detection_files(pd_files, parsed_args)
-        logger.debug(f"Built Pathogen Detection matrix with {len(pd_df.index)} sample(s) and {len(pd_df.columns)} gene column(s).")
+        logger.debug(
+            f"Built Pathogen Detection matrix with {len(pd_df.index)} sample(s) and {len(pd_df.columns)} gene column(s)."
+        )
         matrices.append(pd_df)
 
     final_matrix = combine_matrices(matrices, matrix_value=matrix_value)
@@ -199,5 +204,5 @@ def convert_files(
             "Skipping --sankey-out (%s) because -r/--add-hierarchy is not enabled.",
             sankey_out,
         )
-    
+
     export_matrix(final_matrix, parsed_args.output)

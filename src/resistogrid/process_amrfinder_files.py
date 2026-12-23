@@ -86,14 +86,10 @@ def read_amrfinder_file(file_path: Path) -> pd.DataFrame:
 
     if df.empty:
         sample_id = _infer_sample_from_path(file_path)
-        logger.warning(
-            "AMRFinder file is empty: %s (sample=%s)", file_path, sample_id
-        )
+        logger.warning("AMRFinder file is empty: %s (sample=%s)", file_path, sample_id)
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
 
-    df = df.rename(
-        columns={k: v for k, v in COLUMN_ALIASES.items() if k in df.columns}
-    )
+    df = df.rename(columns={k: v for k, v in COLUMN_ALIASES.items() if k in df.columns})
 
     fallback_sample = _infer_sample_from_path(file_path)
     if "Name" in df.columns:
@@ -161,9 +157,7 @@ def filter_amrfinder_df(df: pd.DataFrame, parsed_args: Namespace) -> pd.DataFram
                 "Filter gene_filter %s: %d -> %d rows", terms, before, len(filtered)
             )
 
-    element_types = _normalize_str_filter(
-        getattr(parsed_args, "element_type", None)
-    )
+    element_types = _normalize_str_filter(getattr(parsed_args, "element_type", None))
     if element_types:
         type_match = filtered["element_type"].str.upper().isin(element_types)
         subtype_match = filtered["element_subtype"].str.upper().isin(element_types)

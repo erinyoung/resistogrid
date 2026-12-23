@@ -13,7 +13,9 @@ def combine_matrices(
     matrix_value: str = "detected",
 ) -> pd.DataFrame:
     """Row-concatenate pivoted sample x gene DataFrames and normalize missing cells."""
-    non_empty = [f for f in frames if f is not None and not (f.empty and len(f.index) == 0)]
+    non_empty = [
+        f for f in frames if f is not None and not (f.empty and len(f.index) == 0)
+    ]
     if not non_empty:
         return pd.DataFrame(index=pd.Index([], name="Sample"))
 

@@ -38,4 +38,3 @@ def test_export_matrix_tsv_and_csv(tmp_path):
 
     pd.testing.assert_frame_equal(loaded_tsv, df)
     pd.testing.assert_frame_equal(loaded_csv, df)
-    

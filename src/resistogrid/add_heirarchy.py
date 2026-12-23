@@ -40,7 +40,9 @@ def load_parent_map(key_file: Optional[Path] = None) -> Dict[str, str]:
             path_to_load = local_default
 
     if path_to_load is None:
-        logger.warning("Could not locate ncbi_hierarchy.csv; skipping hierarchy mapping.")
+        logger.warning(
+            "Could not locate ncbi_hierarchy.csv; skipping hierarchy mapping."
+        )
         return {}
 
     df = pd.read_csv(path_to_load, dtype=str, encoding="utf-8-sig").fillna("")
@@ -106,7 +108,9 @@ def add_hierarchy_columns(
         gene_str = str(gene).strip()
         parent = parent_map.get(gene_str, "")
         if not parent or parent.upper() in ROOT_PARENTS:
-            logger.debug("No family parent_node_id for gene '%s' (parent='%s')", gene_str, parent)
+            logger.debug(
+                "No family parent_node_id for gene '%s' (parent='%s')", gene_str, parent
+            )
             continue
         family_to_genes.setdefault(parent, []).append(gene_str)
 

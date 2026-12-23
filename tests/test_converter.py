@@ -4,7 +4,10 @@ import pytest
 
 from resistogrid.combine import combine_matrices
 from resistogrid.converter import convert_files, determine_file_type
-from resistogrid.process_amrfinder_files import process_amrfinder_files, read_amrfinder_file
+from resistogrid.process_amrfinder_files import (
+    process_amrfinder_files,
+    read_amrfinder_file,
+)
 from resistogrid.process_pathogen_detection import (
     parse_pathogen_detection_file,
     process_pathogen_detection_files,
@@ -36,7 +39,9 @@ def make_args(**overrides) -> Namespace:
     return Namespace(**defaults)
 
 
-def test_determine_file_type(amrfinder_plus_file, amrfinder_legacy_file, pd_isolates_file, tmp_path):
+def test_determine_file_type(
+    amrfinder_plus_file, amrfinder_legacy_file, pd_isolates_file, tmp_path
+):
     assert determine_file_type(amrfinder_plus_file) == "amrfinder_plus"
     assert determine_file_type(amrfinder_legacy_file) == "amrfinder_legacy"
     assert determine_file_type(pd_isolates_file) == "pathogen_detection"
@@ -143,7 +148,10 @@ def test_combine_matrices_normalizes_missing():
     assert combined.loc["S1", "geneB"] == 0
     assert combined.loc["S2", "geneA"] == 0
 
-def test_sankey_skipped_without_hierarchy_warns(amrfinder_batch_files, tmp_path, caplog):
+
+def test_sankey_skipped_without_hierarchy_warns(
+    amrfinder_batch_files, tmp_path, caplog
+):
     output_matrix = tmp_path / "matrix.tsv"
     sankey_file = tmp_path / "skipped_sankey.tsv"
 

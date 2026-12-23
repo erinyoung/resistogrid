@@ -14,7 +14,9 @@ def test_build_sankey_df_deduplicates_and_maps_families(hierarchy_csv):
         index=pd.Index(["S1", "S2"], name="Sample"),
     )
 
-    sankey = build_sankey_df(matrix=matrix, matrix_value="binary", key_file=hierarchy_csv)
+    sankey = build_sankey_df(
+        matrix=matrix, matrix_value="binary", key_file=hierarchy_csv
+    )
     assert list(sankey.columns) == SANKEY_COLUMNS
 
     edges = {(r.Sample, r.Family, r.Gene) for r in sankey.itertuples(index=False)}
@@ -31,7 +33,9 @@ def test_write_sankey_tsv(hierarchy_csv, tmp_path):
         index=pd.Index(["S1"], name="Sample"),
     )
     out_path = tmp_path / "nested" / "sankey.tsv"
-    written = write_sankey_tsv(matrix, out_path, matrix_value="detected", key_file=hierarchy_csv)
+    written = write_sankey_tsv(
+        matrix, out_path, matrix_value="detected", key_file=hierarchy_csv
+    )
 
     assert written == out_path
     assert out_path.is_file()

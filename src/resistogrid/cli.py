@@ -100,7 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Suppress informational messages (only show warnings and errors).",
     )
     verbosity.add_argument(
-        "-d", "--debug",
+        "-d",
+        "--debug",
         action="store_true",
         default=False,
         help="Enable verbose debug logging.",
@@ -108,7 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Database Update Command
     parser.add_argument(
-        "-u", "--update-db",
+        "-u",
+        "--update-db",
         nargs="?",
         const=Path("DEFAULT"),
         type=Path,
@@ -124,7 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Input / Output Options
     io_group = parser.add_argument_group("Input/Output Options")
     io_group.add_argument(
-        "-f", "--files",
+        "-f",
+        "--files",
         nargs="+",
         type=Path,
         required=False,
@@ -144,7 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to output a 3-column TSV (Sample, Family, Gene) for Sankey diagrams.",
     )
     io_group.add_argument(
-        "-k", "--key-file",
+        "-k",
+        "--key-file",
         type=Path,
         default=None,
         help="Optional path to a custom ncbi_hierarchy.csv file instead of package defaults.",
@@ -153,7 +157,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Matrix Value Options
     matrix_group = parser.add_argument_group("Matrix Value Options")
     matrix_group.add_argument(
-        "-m", "--matrix-value",
+        "-m",
+        "--matrix-value",
         choices=["detected", "binary", "identity", "coverage", "count"],
         default="detected",
         help=(
@@ -166,7 +171,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Shared Filtering Options
     filter_shared = parser.add_argument_group("Shared Filtering Options")
     filter_shared.add_argument(
-        "-g", "--gene-filter",
+        "-g",
+        "--gene-filter",
         nargs="+",
         type=str,
         default=None,
@@ -174,7 +180,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     filter_shared.add_argument(
-        "-r", "--add-hierarchy",
+        "-r",
+        "--add-hierarchy",
         action="store_true",
         default=False,
         help="Add gene family hierarchy columns to the output matrix (requires ncbi_hierarchy.csv).",
@@ -187,7 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # Filtering Options for AMRFinder / AMRFinderPlus
-    filter_amrfinder = parser.add_argument_group("Filtering Options for AMRFinder Results")
+    filter_amrfinder = parser.add_argument_group(
+        "Filtering Options for AMRFinder Results"
+    )
     filter_amrfinder.add_argument(
         "--element-type",
         nargs="+",
@@ -196,7 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter by Element Type or Subtype (e.g., AMR, VIRULENCE, STRESS, POINT, BIOCIDE).",
     )
     filter_amrfinder.add_argument(
-        "-s", "--scope",
+        "-s",
+        "--scope",
         choices=["core", "plus"],
         default=None,
         help="Filter AMRFinder results by database scope ('core' or 'plus').",
@@ -245,7 +255,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Pathogen Detection Filtering & Parsing Options
     filter_pd = parser.add_argument_group("Pathogen Detection Filtering Options")
     filter_pd.add_argument(
-        "-p", "--pd-genotypes",
+        "-p",
+        "--pd-genotypes",
         nargs="+",
         choices=PD_GENOTYPE_CHOICES,
         default=["amr"],
@@ -285,9 +296,7 @@ def main(args: Optional[List[str]] = None) -> None:
 
     if parsed_args.update_db is not None:
         target_dir = (
-            None
-            if parsed_args.update_db == Path("DEFAULT")
-            else parsed_args.update_db
+            None if parsed_args.update_db == Path("DEFAULT") else parsed_args.update_db
         )
         try:
             update_db(target_dir=target_dir)

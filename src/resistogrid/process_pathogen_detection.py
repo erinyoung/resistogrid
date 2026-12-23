@@ -128,7 +128,10 @@ def parse_pathogen_detection_file(
 
     if df.empty:
         logger.warning("Pathogen Detection file is empty: %s", file_path)
-        return pd.DataFrame(columns=["sample", "gene", "match_type", "genotype_col"]), []
+        return (
+            pd.DataFrame(columns=["sample", "gene", "match_type", "genotype_col"]),
+            [],
+        )
 
     id_col = _select_id_column(df, getattr(parsed_args, "pd_id_col", None))
     genotype_cols = _resolve_genotype_columns(
@@ -152,9 +155,13 @@ def parse_pathogen_detection_file(
 
     gene_filters_raw = getattr(parsed_args, "gene_filter", None)
     if isinstance(gene_filters_raw, str):
-        gene_filters: List[str] = [gene_filters_raw.strip()] if gene_filters_raw.strip() else []
+        gene_filters: List[str] = (
+            [gene_filters_raw.strip()] if gene_filters_raw.strip() else []
+        )
     else:
-        gene_filters = [str(g).strip() for g in (gene_filters_raw or []) if str(g).strip()]
+        gene_filters = [
+            str(g).strip() for g in (gene_filters_raw or []) if str(g).strip()
+        ]
 
     records: List[Dict[str, str]] = []
     samples: List[str] = []

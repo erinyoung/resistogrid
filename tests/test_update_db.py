@@ -28,4 +28,6 @@ def test_update_db_writes_csv_and_version(monkeypatch, tmp_path):
     out_csv = update_db(target_dir=tmp_path)
     assert out_csv == tmp_path / "ncbi_hierarchy.csv"
     assert out_csv.is_file()
-    assert (tmp_path / "ncbi_version.txt").read_text(encoding="utf-8").strip() == "2026-10-29.1"
+    assert (tmp_path / "ncbi_version.txt").read_text(
+        encoding="utf-8"
+    ).strip() == "2026-10-29.1"
