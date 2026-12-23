@@ -40,7 +40,7 @@ jobs:
             -f tests/data/pd/isolates.tsv \
             -o /tmp/pd_smoke/pd_matrix.tsv \
             --matrix-value binary \
-            --group-by hierarchical \
+            -r \
             -g bla
           test -s /tmp/pd_smoke/pd_matrix.tsv
           

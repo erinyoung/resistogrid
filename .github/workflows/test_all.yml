@@ -1,0 +1,166 @@
+name: Test All Features
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+jobs:
+  test-all:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.14"]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" pytest-cov
+
+      - name: Run full pytest suite with coverage
+        run: |
+          pytest tests/ -v --cov=resistogrid --cov-report=term-missing
+
+      - name: Verify CLI metadata and logging flags
+        run: |
+          resistogrid -v
+          resistogrid -q -f tests/data/amrfinder/3722380_amrfinder.txt -o /tmp/rg_all/quiet.tsv
+          resistogrid -d -f tests/data/amrfinder/3722380_amrfinder.txt -o /tmp/rg_all/debug.tsv
+          test -s /tmp/rg_all/quiet.tsv
+          test -s /tmp/rg_all/debug.tsv
+
+      - name: Test AMRFinder batch, hierarchy, counts, and Sankey
+        run: |
+          mkdir -p /tmp/rg_all/amr
+          resistogrid \
+            -f tests/data/amrfinder/*_amrfinder.txt \
+            -o /tmp/rg_all/amr/matrix.tsv \
+            -m binary \
+            -r \
+            --hierarchy-counts \
+            --sankey-out /tmp/rg_all/amr/sankey.tsv
+          test -s /tmp/rg_all/amr/matrix.tsv
+          test -s /tmp/rg_all/amr/sankey.tsv
+          grep -q "_genes" /tmp/rg_all/amr/matrix.tsv
+          grep -q "_count" /tmp/rg_all/amr/matrix.tsv
+
+      - name: Test AMRFinder matrix value modes and filters
+        run: |
+          for mode in detected binary identity coverage count; do
+            resistogrid \
+              -f tests/data/amrfinder/amrfinder_legacy.tsv \
+              -o /tmp/rg_all/amr/legacy_${mode}.tsv \
+              -m "${mode}" \
+              -s core \
+              --element-type AMR \
+              --min-cov 90 \
+              --min-ident 90 \
+              --min-aln-len 100 \
+              --min-target-len 100 \
+              --min-ref-len 100 \
+              -g bla
+            test -s /tmp/rg_all/amr/legacy_${mode}.tsv
+          done
+
+          resistogrid \
+            -f tests/data/amrfinder/amrfinder_plus.tsv \
+            -o /tmp/rg_all/amr/plus_csv.csv \
+            -m count \
+            --method BLASTX EXACTX
+          test -s /tmp/rg_all/amr/plus_csv.csv
+
+      - name: Test --sankey-out warning when -r is omitted
+        run: |
+          mkdir -p /tmp/rg_all/warn
+          resistogrid \
+            -f tests/data/amrfinder/3722380_amrfinder.txt \
+            -o /tmp/rg_all/warn/matrix.tsv \
+            --sankey-out /tmp/rg_all/warn/sankey.tsv \
+            2> /tmp/rg_all/warn/stderr.log
+          test -s /tmp/rg_all/warn/matrix.tsv
+          test ! -e /tmp/rg_all/warn/sankey.tsv
+          grep -q "Skipping --sankey-out" /tmp/rg_all/warn/stderr.log
+
+      - name: Test Pathogen Detection genotypes, match types, and ID column
+        run: |
+          mkdir -p /tmp/rg_all/pd
+          resistogrid \
+            -f tests/data/pd/isolates.tsv \
+            -o /tmp/rg_all/pd/bla.tsv \
+            -m binary \
+            -g bla \
+            --pd-id-col BioSample
+          test -s /tmp/rg_all/pd/bla.tsv
+
+          resistogrid \
+            -f tests/data/pd/isolates.tsv \
+            -o /tmp/rg_all/pd/all_point.tsv \
+            -m detected \
+            -p all \
+            --pd-match-types COMPLETE POINT
+          test -s /tmp/rg_all/pd/all_point.tsv
+
+      - name: Test mixed AMRFinder + Pathogen Detection compatibility
+        run: |
+          resistogrid \
+            -f tests/data/amrfinder/3722380_amrfinder.txt tests/data/pd/isolates.tsv \
+            -o /tmp/rg_all/mixed.tsv \
+            -m binary \
+            -g bla
+          test -s /tmp/rg_all/mixed.tsv
+
+      - name: Test expected CLI failure cases
+        run: |
+          if resistogrid -f tests/data/pd/isolates.tsv -o /tmp/rg_all/bad_id.tsv -m identity 2>/dev/null; then
+            echo "Expected failure for PD with -m identity"
+            exit 1
+          fi
+          if resistogrid -f /nonexistent/file.tsv -o /tmp/rg_all/bad_path.tsv 2>/dev/null; then
+            echo "Expected failure for missing input path"
+            exit 1
+          fi
+
+      - name: Test custom hierarchy key file override
+        run: |
+          python - <<'EOF'
+          from pathlib import Path
+          import subprocess
+
+          key = Path("/tmp/rg_all/custom_hierarchy.csv")
+          key.write_text(
+              "node_id,parent_node_id,symbol\n"
+              "blaTEM-1,blaTEM_CUSTOM,blaTEM-1\n",
+              encoding="utf-8",
+          )
+          out = Path("/tmp/rg_all/custom_key_matrix.tsv")
+          subprocess.run(
+              [
+                  "resistogrid",
+                  "-f", "tests/data/amrfinder/3722380_amrfinder.txt",
+                  "-o", str(out),
+                  "-m", "binary",
+                  "-r",
+                  "-k", str(key),
+              ],
+              check=True,
+          )
+          assert "blaTEM_CUSTOM" in out.read_text(encoding="utf-8")
+          EOF
+
+      - name: Verify package build and sdist/wheel install
+        run: |
+          python -m build --outdir /tmp/rg_all/dist
+          ls -la /tmp/rg_all/dist

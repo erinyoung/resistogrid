@@ -40,7 +40,7 @@ jobs:
             -f tests/data/amrfinder/*_amrfinder.txt \
             -o /tmp/amrfinder_smoke/amrfinder_matrix.tsv \
             --sankey-out /tmp/amrfinder_smoke/amrfinder_sankey.tsv \
-            --matrix-value binary \
-            --group-by hierarchical
+            -m binary \
+            -r
           test -s /tmp/amrfinder_smoke/amrfinder_matrix.tsv
           test -s /tmp/amrfinder_smoke/amrfinder_sankey.tsv
