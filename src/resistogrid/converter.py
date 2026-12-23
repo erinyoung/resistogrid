@@ -174,15 +174,7 @@ def convert_files(
 
     final_matrix = combine_matrices(matrices, matrix_value=matrix_value)
 
-    if getattr(parsed_args, "add_hierarchy", False):
-        final_matrix = add_hierarchy_columns(
-            matrix=final_matrix,
-            matrix_value=matrix_value,
-            key_file=getattr(parsed_args, "key_file", None),
-            include_count_col=getattr(parsed_args, "hierarchy_counts", False),
-        )
-
-        sankey_out = getattr(parsed_args, "sankey_out", None)
+    sankey_out = getattr(parsed_args, "sankey_out", None)
 
     if getattr(parsed_args, "add_hierarchy", False):
         final_matrix = add_hierarchy_columns(
@@ -204,5 +196,5 @@ def convert_files(
             "Skipping --sankey-out (%s) because -r/--add-hierarchy is not enabled.",
             sankey_out,
         )
-
+    
     export_matrix(final_matrix, parsed_args.output)
